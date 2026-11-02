@@ -138,6 +138,17 @@ class InspectionDataset(Dataset):
     def __init__(self, frame: pd.DataFrame, train: bool = False):
         self.frame = frame.reset_index(drop=True)
         self.train = train
+        # Auto-load cached images if available for fast evaluation
+        if not IMAGE_CACHE:
+            arr_path = CACHE_DIR / f"images_{IMG_SIZE}.npy"
+            paths_path = CACHE_DIR / f"images_{IMG_SIZE}_paths.txt"
+            if arr_path.exists() and paths_path.exists():
+                try:
+                    paths = paths_path.read_text(encoding="utf-8").splitlines()
+                    images = np.load(arr_path, mmap_mode="r")
+                    IMAGE_CACHE.update({p: images[i] for i, p in enumerate(paths)})
+                except Exception:
+                    pass
 
     def __len__(self) -> int:
         return len(self.frame)
@@ -176,6 +187,9 @@ def supervised_splits(
         stratify=temp_df["label"],
         random_state=SEED,
     )
+    # Assign unique Test ID to every test image before testing
+    test_df = test_df.reset_index(drop=True)
+    test_df.insert(0, "test_id", [f"TEST_{i+1:04d}" for i in range(len(test_df))])
     return train_df.copy(), val_df.copy(), test_df.copy()
 
 

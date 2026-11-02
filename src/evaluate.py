@@ -21,12 +21,18 @@ from sklearn.metrics import (
 
 from .config import OUT_DIR, get_data_type
 from .dataset import make_loader
-from .models import DefectCNN, get_device
+from .models import DefectCNN, ResNet50Defect, get_device
 from .reports import safe_save_csv
 
 
-def collect_predictions(model: DefectCNN, frame: pd.DataFrame) -> pd.DataFrame:
+def collect_predictions(model: torch.nn.Module, frame: pd.DataFrame) -> pd.DataFrame:
     """Run model inference over a dataset DataFrame and return augmented dataframe with probs and preds."""
+    # Ensure a unique Test ID is assigned to every image before testing
+    frame = frame.copy()
+    if "test_id" not in frame.columns:
+        frame = frame.reset_index(drop=True)
+        frame.insert(0, "test_id", [f"TEST_{i+1:04d}" for i in range(len(frame))])
+
     device = get_device()
     loader = make_loader(frame, train=False)
     probs, labels, categories, severities = [], [], [], []
@@ -45,6 +51,10 @@ def collect_predictions(model: DefectCNN, frame: pd.DataFrame) -> pd.DataFrame:
     out["prob"] = probs
     out["pred"] = (np.array(probs) >= 0.5).astype(int)
     out["predicted_label"] = np.where(out["pred"] == 1, "Defective", "Non-defective")
+
+    # Put test_id as the leading column
+    cols = ["test_id"] + [c for c in out.columns if c != "test_id"]
+    out = out[cols]
     return out
 
 
@@ -149,7 +159,7 @@ def plot_category_accuracy(per_cat_eval_df: pd.DataFrame, overall_acc: float | N
     return graph_path
 
 
-def evaluate_cnn(model: DefectCNN, test_df: pd.DataFrame) -> dict:
+def evaluate_cnn(model: torch.nn.Module, test_df: pd.DataFrame) -> dict:
     """Evaluate CNN performance on the test set and generate confusion matrix & accuracy graphs."""
     scored = collect_predictions(model, test_df)
     y_true = scored["label"].values
@@ -234,12 +244,76 @@ def evaluate_cnn(model: DefectCNN, test_df: pd.DataFrame) -> dict:
 
     # Save CSVs
     safe_save_csv(scored, OUT_DIR / "test_predictions.csv")
+
+    # =============================================================
+    # Identify and Generate Test IDs with High Defect (Severity > 5%)
+    # =============================================================
+    high_defect_df = scored[scored["severity"] == "high"].copy()
+    high_defect_test_ids = high_defect_df["test_id"].tolist() if "test_id" in high_defect_df.columns else []
+
+    print("\n" + "=" * 75)
+    print("TEST SAMPLES WITH HIGH DEFECT (Severity: 'high' / Defect Area > 5%)")
+    print("=" * 75)
+    print(f"Total High Defect Samples in Test Set: {len(high_defect_df)} / {len(scored)}")
+    print(f"Generated High Defect Test IDs:\n{high_defect_test_ids}\n")
+
+    if not high_defect_df.empty:
+        display_cols = [
+            "test_id",
+            "category",
+            "data_type",
+            "defect_type",
+            "severity",
+            "defect_area_pct",
+            "predicted_label",
+            "prob",
+        ]
+        valid_cols = [c for c in display_cols if c in high_defect_df.columns]
+        formatted_high = high_defect_df[valid_cols].copy()
+        if "prob" in formatted_high.columns:
+            formatted_high["prob"] = (formatted_high["prob"] * 100).round(2).astype(str) + "%"
+        print("Detailed High Defect Test Samples Table:")
+        print(formatted_high.to_string(index=False))
+
+    # Save dedicated high defect test IDs CSV & TXT files
+    high_defect_csv = OUT_DIR / "high_defect_test_ids.csv"
+    safe_save_csv(high_defect_df, high_defect_csv)
+
+    txt_path = OUT_DIR / "high_defect_test_ids.txt"
+    try:
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("# Automated Industrial Quality Inspection - High Defect Test IDs\n")
+            f.write(f"# Total Test Samples: {len(scored)}\n")
+            f.write(f"# Total High Defect Test Samples: {len(high_defect_df)}\n\n")
+            f.write("=" * 70 + "\n")
+            f.write("HIGH DEFECT TEST IDs LIST:\n")
+            f.write("=" * 70 + "\n")
+            f.write(", ".join(high_defect_test_ids) + "\n\n")
+            f.write("=" * 70 + "\n")
+            f.write("DETAILED HIGH DEFECT SPECIFICATIONS:\n")
+            f.write("=" * 70 + "\n")
+            for _, row in high_defect_df.iterrows():
+                f.write(
+                    f"[{row.get('test_id', 'N/A')}] Category: {row.get('category')} ({row.get('data_type')}) | "
+                    f"Defect: {row.get('defect_type')} | Severity: {row.get('severity')} "
+                    f"(Defect Area: {row.get('defect_area_pct', 0)}%) | "
+                    f"Predicted: {row.get('predicted_label')} (Confidence: {float(row.get('prob', 0))*100:.2f}%)\n"
+                )
+        print(f"\nSaved High Defect Test IDs to:")
+        print(f" - CSV: {high_defect_csv}")
+        print(f" - TXT: {txt_path}")
+    except Exception as e:
+        print(f"[Warning] Could not write high defect text file: {e}")
+
+    metrics["High_Defect_Count"] = len(high_defect_df)
+    metrics["High_Defect_Test_IDs"] = ", ".join(high_defect_test_ids)
+
     safe_save_csv(pd.DataFrame([metrics]), OUT_DIR / "cnn_metrics.csv")
     return metrics
 
 
 def predict_image(
-    model: DefectCNN, image_tensor: torch.Tensor, threshold: float = 0.5
+    model: torch.nn.Module, image_tensor: torch.Tensor, threshold: float = 0.5
 ) -> tuple[str, float]:
     """Single image inference: returns predicted class label and defect probability."""
     device = get_device()

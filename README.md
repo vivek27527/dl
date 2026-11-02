@@ -120,3 +120,5 @@ All run artifacts are stored in `outputs/`:
 - `category_summary_small.csv`: Master breakdown of all 10 categories and datatypes
 - `category_tables/<category>_severity_table.csv`: 10 individual CSV tables detailing defect severity counts and average defect area percentages
 - `per_category_severity_tables.md`: Consolidated Markdown presentation of all 10 category tables
+- `high_defect_test_ids.csv`: Tabular export of all test samples classified with High Defect severity (>5% area) with their unique Test IDs
+- `high_defect_test_ids.txt`: Text summary of High Defect Test IDs and their inspection metrics

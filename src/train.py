@@ -12,9 +12,17 @@ from torch import nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from .config import AE_EPOCHS, CHECKPOINT_DIR, CNN_EPOCHS, OUT_DIR, SEED
+from .config import (
+    AE_EPOCHS,
+    CHECKPOINT_DIR,
+    CNN_CHECKPOINT,
+    CNN_EPOCHS,
+    OUT_DIR,
+    RESNET_CHECKPOINT,
+    SEED,
+)
 from .dataset import InspectionDataset, make_loader
-from .models import ConvAutoencoder, DefectCNN, get_device
+from .models import ConvAutoencoder, DefectCNN, ResNet50Defect, get_device, get_model
 from .reports import safe_save_csv
 
 
@@ -22,11 +30,15 @@ def train_cnn(
     train_df: pd.DataFrame,
     val_df: pd.DataFrame,
     epochs: int = CNN_EPOCHS,
-) -> DefectCNN:
-    """Train the CNN defect classifier with binary cross-entropy and class-weight balancing."""
+    model_type: str = "resnet50",
+) -> nn.Module:
+    """Train the defect classifier (ResNet-50 transfer learning or custom DefectCNN)."""
     device = get_device()
-    print(f"\n[Training] Using device: {device}")
-    model = DefectCNN().to(device)
+    is_resnet = "resnet" in model_type.lower()
+    print(f"\n[Training] Model Architecture: {'ResNet-50 (Transfer Learning)' if is_resnet else 'Custom DefectCNN (4-Block)'}")
+    print(f"[Training] Using device: {device}")
+
+    model = get_model(name=model_type, pretrained=True).to(device)
     train_loader = make_loader(train_df, train=True)
     val_loader = make_loader(val_df, train=False)
 
@@ -36,7 +48,9 @@ def train_cnn(
     print(f"[Training] Samples: Train={len(train_df)} (Pos={pos}, Neg={neg}, pos_weight={pos_weight.item():.2f}), Val={len(val_df)}")
 
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    lr = 2e-4 if is_resnet else 1e-3
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.Adam(trainable_params, lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", patience=2, factor=0.5
     )
@@ -116,33 +130,42 @@ def train_cnn(
     if best_state is not None:
         model.load_state_dict(best_state)
 
-    ckpt_path = CHECKPOINT_DIR / "cnn_defect_classifier.pt"
+    ckpt_path = RESNET_CHECKPOINT if is_resnet else CNN_CHECKPOINT
     torch.save(model.state_dict(), ckpt_path)
+    # Also save as default cnn_defect_classifier.pt so existing tooling continues seamlessly
+    if is_resnet:
+        torch.save(model.state_dict(), CHECKPOINT_DIR / "cnn_defect_classifier.pt")
+
     hist_df = pd.DataFrame(history)
+    hist_name = "resnet50_history.csv" if is_resnet else "cnn_history.csv"
+    safe_save_csv(hist_df, OUT_DIR / hist_name)
     safe_save_csv(hist_df, OUT_DIR / "cnn_history.csv")
-    print(f"[Training] Best model checkpoint saved to: {ckpt_path}")
+    print(f"[Training] Best {model_type.upper()} model checkpoint saved to: {ckpt_path}")
 
     # Plot training loss & accuracy curves
     plt.figure(figsize=(10, 4.5))
     plt.subplot(1, 2, 1)
-    plt.plot(hist_df["epoch"], hist_df["train_loss"], label="Train Loss", marker="o")
-    plt.plot(hist_df["epoch"], hist_df["val_loss"], label="Val Loss", marker="s")
-    plt.title("CNN Loss Curves")
+    plt.plot(hist_df["epoch"], hist_df["train_loss"], label="Train Loss", marker="o", color="#2980b9")
+    plt.plot(hist_df["epoch"], hist_df["val_loss"], label="Val Loss", marker="s", color="#e74c3c")
+    plt.title(f"{'ResNet-50' if is_resnet else 'CNN'} Loss Curves")
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
     plt.legend()
     plt.grid(True, linestyle="--", alpha=0.6)
 
     plt.subplot(1, 2, 2)
-    plt.plot(hist_df["epoch"], hist_df["train_acc"] * 100, label="Train Accuracy", marker="o")
-    plt.plot(hist_df["epoch"], hist_df["val_acc"] * 100, label="Val Accuracy", marker="s")
-    plt.title("CNN Accuracy Curves")
+    plt.plot(hist_df["epoch"], hist_df["train_acc"] * 100, label="Train Accuracy", marker="o", color="#2980b9")
+    plt.plot(hist_df["epoch"], hist_df["val_acc"] * 100, label="Val Accuracy", marker="s", color="#27ae60")
+    plt.title(f"{'ResNet-50' if is_resnet else 'CNN'} Accuracy Curves")
     plt.xlabel("Epoch")
     plt.ylabel("Accuracy (%)")
     plt.legend()
     plt.grid(True, linestyle="--", alpha=0.6)
 
     plt.tight_layout()
+    plt.savefig(OUT_DIR / "training_curves.png", dpi=150)
+    plt.close()
+    return model
     plt.savefig(OUT_DIR / "training_curves.png", dpi=150)
     plt.close()
     return model

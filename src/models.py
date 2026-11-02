@@ -3,6 +3,40 @@ from __future__ import annotations
 
 import torch
 from torch import nn
+import torchvision.models as models
+
+
+class ResNet50Defect(nn.Module):
+    """Transfer Learning Industrial Defect Classifier based on ResNet-50.
+    
+    Uses pre-trained ImageNet weights with feature extraction backbone and
+    fine-tuning on upper residual blocks + dense classification head.
+    """
+
+    def __init__(self, pretrained: bool = True, fine_tune_layers: list[str] | None = None) -> None:
+        super().__init__()
+        weights = models.ResNet50_Weights.DEFAULT if pretrained else None
+        self.resnet = models.resnet50(weights=weights)
+
+        # By default fine-tune layer4 (deep feature representations) and the new classification head
+        if fine_tune_layers is None:
+            fine_tune_layers = ["layer4", "fc"]
+
+        for name, param in self.resnet.named_parameters():
+            if not any(layer in name for layer in fine_tune_layers):
+                param.requires_grad = False
+
+        in_features = self.resnet.fc.in_features  # 2048
+        self.resnet.fc = nn.Sequential(
+            nn.Dropout(p=0.4),
+            nn.Linear(in_features, 256),
+            nn.ReLU(inplace=True),
+            nn.Dropout(p=0.2),
+            nn.Linear(256, 1),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.resnet(x).squeeze(1)
 
 
 class DefectCNN(nn.Module):
@@ -89,3 +123,11 @@ def get_device() -> torch.device:
     if torch.cuda.is_available():
         return torch.device("cuda")
     return torch.device("cpu")
+
+
+def get_model(name: str = "resnet50", pretrained: bool = True) -> nn.Module:
+    """Factory function returning the specified defect classifier model."""
+    if name.lower() in ("resnet50", "resnet", "resnet-50"):
+        return ResNet50Defect(pretrained=pretrained)
+    return DefectCNN()
+

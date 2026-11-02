@@ -62,6 +62,13 @@ def parse_args() -> argparse.Namespace:
         help="Quick run (fewer epochs for fast smoke-test)",
     )
     parser.add_argument(
+        "--model",
+        type=str,
+        default="resnet50",
+        choices=["resnet50", "cnn"],
+        help="Classifier model architecture: 'resnet50' (Transfer Learning) or 'cnn' (Custom DefectCNN)",
+    )
+    parser.add_argument(
         "--cnn-epochs",
         type=int,
         default=CNN_EPOCHS,
@@ -131,21 +138,33 @@ def main() -> None:
     train_df, val_df, test_df = supervised_splits(
         df, train_ratio=0.70, val_ratio=0.15, test_ratio=0.15
     )
+    # Ensure unique Test IDs are assigned to every test image before testing
+    if "test_id" not in test_df.columns:
+        test_df = test_df.reset_index(drop=True)
+        test_df.insert(0, "test_id", [f"TEST_{i+1:04d}" for i in range(len(test_df))])
+
     print(f" - Training set   : {len(train_df):4d} images ({len(train_df)/len(df)*100:.1f}%)")
     print(f" - Validation set : {len(val_df):4d} images ({len(val_df)/len(df)*100:.1f}%)")
     print(f" - Test set       : {len(test_df):4d} images ({len(test_df)/len(df)*100:.1f}%)")
+    print(f" - Assigned Test IDs: {test_df['test_id'].iloc[0]} to {test_df['test_id'].iloc[-1]} (unique ID before testing each image)")
     print(f"   (Stratified on binary label: Non-defective vs Defective)")
 
     # -------------------------------------------------------------
-    # 5 & 6. Build the CNN Model & Train
+    # 5 & 6. Build the Model & Train
     # -------------------------------------------------------------
-    print("\n[Step 5/8] Building CNN Model Architecture:")
-    print(" - Convolution → ReLU → Pooling → Dense → Output")
-    print(" - 4 Conv Blocks (32, 64, 128, 256 filters) with BatchNorm and MaxPool")
-    print(" - Adaptive Average Pooling + Dropout(0.4) + Dense(128) + Sigmoid Output")
+    is_resnet = "resnet" in args.model.lower()
+    print(f"\n[Step 5/8] Building Model Architecture ({'ResNet-50' if is_resnet else 'Custom DefectCNN'}):")
+    if is_resnet:
+        print(" - Base: Pre-trained ResNet-50 Backbone (ImageNet Deep Residual Features)")
+        print(" - Selective Freezing: Layers 1-3 frozen, layer4 + classification head trainable")
+        print(" - Head: Dropout(0.4) → Linear(2048, 256) → ReLU → Dropout(0.2) → Linear(256, 1)")
+    else:
+        print(" - Convolution → ReLU → Pooling → Dense → Output")
+        print(" - 4 Conv Blocks (32, 64, 128, 256 filters) with BatchNorm and MaxPool")
+        print(" - Adaptive Average Pooling + Dropout(0.4) + Dense(128) + Sigmoid Output")
 
-    print("\n[Step 6/8] Training the CNN Model:")
-    model = train_cnn(train_df, val_df, epochs=cnn_epochs)
+    print(f"\n[Step 6/8] Training the Model ({args.model}):")
+    model = train_cnn(train_df, val_df, epochs=cnn_epochs, model_type=args.model)
 
     # -------------------------------------------------------------
     # 7. Evaluate Performance
@@ -172,15 +191,17 @@ def main() -> None:
         if not valid_aurocs.empty:
             print(f"\nMean Autoencoder Anomaly AUROC: {valid_aurocs.mean():.4f}")
 
-    # Sample single-image inference demo
-    sample_row = test_df[test_df["label"] == 1].iloc[0]
+    # Sample single-image inference demo on a high defect test image
+    high_defect_samples = test_df[test_df["severity"] == "high"]
+    sample_row = high_defect_samples.iloc[0] if not high_defect_samples.empty else test_df[test_df["label"] == 1].iloc[0]
     sample_rgb = load_rgb(sample_row.path, IMG_SIZE)
     sample_tensor = torch.from_numpy(sample_rgb.astype(np.float32) / 255.0).permute(2, 0, 1)
     pred_label, pred_prob = predict_image(model, sample_tensor)
-    print(f"\n[Step 8 Demo] Inference verification on sample defective image:")
+    print(f"\n[Step 8 Demo] Inference verification on sample high-defect test image:")
+    print(f" - Test ID: {sample_row.get('test_id', 'N/A')}")
     print(f" - Path: {sample_row.path}")
     print(f" - Category: {sample_row.category} ({sample_row.data_type})")
-    print(f" - Actual Defect: {sample_row.defect_type} (Severity: {sample_row.severity})")
+    print(f" - Actual Defect: {sample_row.defect_type} (Severity: {sample_row.severity}, Area: {sample_row.defect_area_pct}%)")
     print(f" - Model Prediction: {pred_label} (Defect probability: {pred_prob*100:.2f}%)")
 
     # -------------------------------------------------------------

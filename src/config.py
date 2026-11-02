@@ -34,9 +34,14 @@ os.environ["MPLCONFIGDIR"] = str(MPL_DIR)
 IMG_SIZE = 128
 BATCH_SIZE = 32
 CNN_EPOCHS = 8
+RESNET_EPOCHS = 6
 AE_EPOCHS = 10
 SEED = 42
 NUM_WORKERS = 0
+
+DEFAULT_MODEL = "resnet50"
+CNN_CHECKPOINT = CHECKPOINT_DIR / "cnn_defect_classifier.pt"
+RESNET_CHECKPOINT = CHECKPOINT_DIR / "resnet50_defect_classifier.pt"
 
 # Defect severity thresholds based on ground truth mask area percentage:
 # none: 0% (good/defect-free)
